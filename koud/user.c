@@ -4,8 +4,9 @@
 #include <fcntl.h>
 #include <string.h>
 #include <stdint.h>
+#include <errno.h>
 
-#define EVENT_SIZE 4
+#define EVENT_SIZE 3
 #define COUNT 256
 #define HEADER_LENGTH 14
 
@@ -19,10 +20,20 @@ struct midi_track
     uint8_t stopped;
 };
 
-int main(void)
+int main(int argc, char **argv)
 {
     int device = open("/dev/midi0", O_WRONLY);
-    int fd = open("./hammerklavier-fixed.mid", O_RDONLY);
+    if (device < 0)
+    {
+        perror("open failed");
+        return device;
+    }
+    int fd = open(argv[1], O_RDONLY);
+    if (fd < 0)
+    {
+        perror("open failed");
+        return fd;
+    }
     uint8_t buffer[COUNT];
     uint8_t header[HEADER_LENGTH];
     uint16_t number_of_tracks;
@@ -121,11 +132,8 @@ int main(void)
             {
                 tracks[ind].is_meta = 0;
                 read(fd, buffer, bytes_for_event);
-                uint8_t usb_byte = 0;
-                usb_byte |= (byte & 0xF0) >> 4;
-                tracks[ind].event[0] = usb_byte;
-                tracks[ind].event[1] = byte;
-                memcpy(tracks[ind].event+2, buffer, bytes_for_event);
+                tracks[ind].event[0] = byte;
+                memcpy(tracks[ind].event+1, buffer, bytes_for_event);
             }
             tracks[ind].track_offset += offset;
             tracks[ind].queued = 1;
@@ -142,13 +150,21 @@ int main(void)
         {
             if (curr_delta == 0)
             {
-                write(device, tracks[min_ind].event, EVENT_SIZE);
+                if (ssize_t bytes = write(device, tracks[min_ind].event, EVENT_SIZE) < 0)
+                {
+                    perror("write failed");
+                    return bytes;
+                }
             }
             else
             {
                 double micro = (double)tempo*((double)curr_delta/(double)ticks_per_beat);
                 usleep(micro);
-                write(device, tracks[min_ind].event, EVENT_SIZE);
+                if (ssize_t bytes = write(device, tracks[min_ind].event, EVENT_SIZE) < 0)
+                {
+                    perror("write failed");
+                    return bytes;
+                }
             }
         }
         tracks[min_ind].queued = 0;

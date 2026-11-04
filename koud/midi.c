@@ -19,8 +19,9 @@
 	#define MIDI_MINOR_BASE 192
 #endif
 
-#define MIDI_EVENT_SIZE 4
-#define NO_OF_EVENTS 64
+#define MIDI_EVENT_SIZE 3
+#define MIDI_USB_EVENT_SIZE 4
+#define NO_OF_EVENTS 128
 
 struct midi_device 
 {
@@ -38,12 +39,14 @@ struct midi_device
 	__u8 bulk_out_endpointAddr;
 	struct urb *out_urb;
 	unsigned char *bulk_out_buffer;
+	unsigned char *temp_buffer;
+	dma_addr_t bulk_out_dma;
 	wait_queue_head_t write_queue;
 	struct mutex io_mutex;
 	struct mutex write_mutex;
 	unsigned int readers;
 	unsigned int writers;
-	int ongoing_write;
+	atomic_t ongoing_write;
 	bool disconnected;
 };
 
@@ -68,25 +71,31 @@ static void midi_delete(struct kref *refCount)
 	struct midi_device *dev = container_of(refCount, struct midi_device, refCount);
 	usb_put_intf(dev->interface);
 	usb_free_urb(dev->in_urb);
-	usb_free_coherent(dev->udev, MIDI_EVENT_SIZE, dev->out_urb->transfer_buffer, dev->out_urb->transfer_dma);
+	usb_free_coherent(dev->udev, dev->bulk_out_max_size, dev->bulk_out_buffer, dev->bulk_out_dma);
 	usb_free_urb(dev->out_urb);
 	usb_put_dev(dev->udev);
 	kfree(dev->bulk_in_buffer);
 	kfree(dev->ring_buffer);
+	kfree(dev->temp_buffer);
 	kfree(dev);
 }
 
 static void midi_bulk_in_callback(struct urb *urb)
 {
 	struct midi_device *dev = urb->context;
-	if (urb->status && !(urb->status == -ENOENT || urb->status == -ECONNRESET || urb->status == -ESHUTDOWN))
+	if (urb->status)
 	{
-		printk(KERN_ERR"read urb finished with status %d\n", urb->status);
+		if (urb->status == -ENOENT || urb->status == -ECONNRESET || urb->status == -ESHUTDOWN)
+			return;
+		printk(KERN_ERR "read urb finished with status %d\n", urb->status);
+		usb_submit_urb(urb, GFP_ATOMIC);
+		return;
 	}
-	for (size_t i = 0; i < urb->actual_length; i += MIDI_EVENT_SIZE)
+	size_t usb_byte_offset = 1;
+	for (size_t i = 0; i < urb->actual_length; i += MIDI_USB_EVENT_SIZE)
 	{
 		if (dev->bulk_in_buffer[i] == 0) break;
-		memcpy(dev->write_ptr, dev->bulk_in_buffer+i, MIDI_EVENT_SIZE);
+		memcpy(dev->write_ptr, dev->bulk_in_buffer+i+usb_byte_offset, MIDI_EVENT_SIZE);
 		dev->write_ptr += MIDI_EVENT_SIZE;
 		dev->write_ptr = dev->ring_buffer+(dev->write_ptr-dev->ring_buffer) % (MIDI_EVENT_SIZE*NO_OF_EVENTS);
 	}
@@ -146,6 +155,7 @@ static int midi_open(struct inode *inode, struct file *file)
 		dev->readers--;
 		mutex_unlock(&dev->io_mutex);
 		printk(KERN_ERR "MIDI open: failed submitting rcvbulk, error %d\n", retval);
+		kfree(data);
 		goto exit;
 	}
 skip_urb:
@@ -186,23 +196,19 @@ static ssize_t midi_read(struct file *file, char __user *buf, size_t count, loff
 	data = file->private_data;
 	dev = data->dev;
 	int retval = 0;
-	if (count < MIDI_EVENT_SIZE)
-	{
-		retval = -EINVAL;
-		goto exit;
-	}
-	size_t remainder = count % MIDI_EVENT_SIZE;
-	if (remainder != 0)
-		count -= remainder;
+	if (count == 0)
+    	return retval;
+	if (count < MIDI_EVENT_SIZE || count % MIDI_EVENT_SIZE != 0)
+    	return -EINVAL;
 	retval = wait_event_interruptible(dev->read_queue, data->read_ptr != dev->write_ptr || dev->disconnected);
 	if (retval < 0)
-		goto exit;
+		return retval;
 	mutex_lock(&dev->io_mutex);
 	if (dev->disconnected)
 	{
 		mutex_unlock(&dev->io_mutex);
 		retval = -ENODEV;
-		goto exit;
+		return retval;
 	}
 	mutex_unlock(&dev->io_mutex);
 	size_t offset = dev->write_ptr > data->read_ptr ? dev->write_ptr-data->read_ptr : MIDI_EVENT_SIZE*NO_OF_EVENTS-(data->read_ptr-dev->ring_buffer);
@@ -212,13 +218,12 @@ static ssize_t midi_read(struct file *file, char __user *buf, size_t count, loff
 	{
 		retval = -EFAULT;
 		printk(KERN_ERR "can't send data to user\n");
-		goto exit;
+		return retval;
 	}
 	data->read_ptr += count;
 	data->read_ptr = dev->ring_buffer+(data->read_ptr-dev->ring_buffer) % (MIDI_EVENT_SIZE*NO_OF_EVENTS);
 	retval = count;
 
-exit:
 	return retval;
 }
 
@@ -227,12 +232,12 @@ static void midi_bulk_out_callback(struct urb *urb)
 	struct midi_device *dev = urb->context;
 	if (urb->status && !(urb->status == -ENOENT || urb->status == -ECONNRESET || urb->status == -ESHUTDOWN))
 	{
-		printk(KERN_DEBUG "write urb finished with status %d\n", urb->status);
-		dev->ongoing_write = urb->status;
+		printk(KERN_ERR "write urb finished with status %d\n", urb->status);
+		atomic_set(&dev->ongoing_write, urb->status);
 		wake_up_interruptible(&dev->write_queue);
 		return;
 	}
-	dev->ongoing_write = 0;
+	atomic_set(&dev->ongoing_write, 0);
 	wake_up_interruptible(&dev->write_queue);
 }
 
@@ -245,15 +250,17 @@ static ssize_t midi_write(struct file *file, const char __user *buf, size_t coun
 	ssize_t retval = 0;
 	if (count == 0)
 		return retval;
-	if (count < 4)
+	if (count < MIDI_EVENT_SIZE || count % MIDI_EVENT_SIZE != 0)
 	{
 		retval = -EINVAL;
 		return retval;
 	}
-	if (count > 4)
-		count = 4;
+	size_t max_packets = dev->bulk_out_max_size/MIDI_USB_EVENT_SIZE;
+	if (count > max_packets*MIDI_EVENT_SIZE)
+		count = max_packets*MIDI_EVENT_SIZE;
+	size_t actual_packets = count/MIDI_EVENT_SIZE;
 retry:
-	retval = wait_event_interruptible(dev->write_queue, dev->ongoing_write < 1 || dev->disconnected);
+	retval = wait_event_interruptible(dev->write_queue, atomic_read(&dev->ongoing_write) < 1 || dev->disconnected);
 	if (retval < 0)
 		return retval;
 	retval = mutex_lock_interruptible(&dev->write_mutex);
@@ -267,31 +274,40 @@ retry:
 		goto exit;
 	}
 	mutex_unlock(&dev->io_mutex);
-	if (dev->ongoing_write != 0)
+	if (atomic_read(&dev->ongoing_write) != 0)
 	{
-		if (dev->ongoing_write == 1)
+		if (atomic_read(&dev->ongoing_write) == 1)
 		{
 			mutex_unlock(&dev->write_mutex);
 			goto retry;
 		}
-		retval = dev->ongoing_write;
+		retval = atomic_read(&dev->ongoing_write);
 		goto exit;
 	}
-	dev->ongoing_write = 1;
-	if (copy_from_user(dev->bulk_out_buffer, buf, count))
+	atomic_set(&dev->ongoing_write, 1);
+	memset(dev->bulk_out_buffer, 0, dev->bulk_out_max_size);
+	memset(dev->temp_buffer, 0, dev->bulk_out_max_size);
+	if (copy_from_user(dev->temp_buffer, buf, count))
 	{
 		retval = -EFAULT;
-		dev->ongoing_write = 0;
+		atomic_set(&dev->ongoing_write, 0);
 		printk(KERN_ERR "can't get data from user\n");
 		goto exit;
 	}
-	usb_fill_bulk_urb(dev->out_urb, dev->udev, usb_sndbulkpipe(dev->udev, dev->bulk_out_endpointAddr), dev->bulk_out_buffer, count, midi_bulk_out_callback, dev);
-	dev->out_urb->transfer_flags |= URB_NO_TRANSFER_DMA_MAP;
+	size_t j = 0;
+	size_t usb_byte_offset = 1;
+	for (size_t i = 0; i < actual_packets*MIDI_USB_EVENT_SIZE; i += MIDI_USB_EVENT_SIZE)
+	{
+		dev->bulk_out_buffer[i] = ((dev->temp_buffer[j] & 0xF0) >> 4);
+		memcpy(dev->bulk_out_buffer+i+usb_byte_offset, dev->temp_buffer+j, MIDI_EVENT_SIZE);
+		j += MIDI_EVENT_SIZE;
+	}
+	usb_fill_bulk_urb(dev->out_urb, dev->udev, usb_sndbulkpipe(dev->udev, dev->bulk_out_endpointAddr), dev->bulk_out_buffer, actual_packets*MIDI_USB_EVENT_SIZE, midi_bulk_out_callback, dev);
 	retval = usb_submit_urb(dev->out_urb, GFP_KERNEL);
 	if (retval)
 	{
 		printk(KERN_ERR "failed submitting sndbulk, error %ld\n", retval);
-		dev->ongoing_write = 0;
+		atomic_set(&dev->ongoing_write, 0);
 		goto exit;
 	}
 	retval = count;
@@ -370,8 +386,16 @@ static int midi_probe(struct usb_interface *interface, const struct usb_device_i
 		retval = -ENOMEM;
 		goto error;
 	}
-	dev->bulk_out_buffer = usb_alloc_coherent(dev->udev, MIDI_EVENT_SIZE, GFP_KERNEL, &dev->out_urb->transfer_dma);
+	dev->bulk_out_buffer = usb_alloc_coherent(dev->udev, dev->bulk_out_max_size, GFP_KERNEL, &dev->bulk_out_dma);
 	if (!dev->bulk_out_buffer)
+	{
+		retval = -ENOMEM;
+		goto error;
+	}
+	dev->out_urb->transfer_flags |= URB_NO_TRANSFER_DMA_MAP;
+	dev->out_urb->transfer_dma = dev->bulk_out_dma;
+	dev->temp_buffer = kmalloc(dev->bulk_out_max_size, GFP_KERNEL);
+	if (!dev->temp_buffer)
 	{
 		retval = -ENOMEM;
 		goto error;

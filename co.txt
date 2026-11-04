@@ -1,2 +1,4 @@
-dodano mozliwosc otwierania pliku przez wiele procesow
-moze? poprawiono synchronizacje dostepu do danych
+rozdzielono pakiety usb-midi i midi (4 bajty i 3 bajty) read i write operuje na skroconych pakietach
+zapis nie jest juz ograniczony do jednego pakietu - userspace moze wyslac tyle ile wynosi pojemnosc endpointu
+zmieniono ongoing_write na atomic_t zeby poprawic synchronizacje dostepu
+poprawiono callback in_urb tak zeby konczyl sie przy anulowaniu i dopiero przy pozostalych bledach ponawial odbior danych
