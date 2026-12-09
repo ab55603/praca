@@ -1,0 +1,182 @@
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% Szablon pracy dyplomowej
+% Wydział Informatyki 
+% Zachodniopomorski Uniwersytet Technologiczny w Szczecinie
+% autor Joanna Kołodziejczyk (jkolodziejczyk@zut.edu.pl)
+% Bardzo wczesnym pierwowzorem szablonu był
+% The Legrand Orange Book
+% Version 5.0 (29/05/2025)
+%
+% Modifications to LOB assigned by %JK
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\chapter{Analiza literatury w przedmiocie pracy w tym analiza istniejących rozwiązań}
+\label{rozdzial1}
+
+Implementacja sterownika USB-MIDI 1.0 wymaga zapoznania się z wieloma zagadnieniami związanymi ze standardem MIDI, USB oraz USB-MIDI, a także z tworzeniem modułów jądra Linux
+i obsługą podsystemu ALSA. Niniejszy rozdział poświęcono zatem analizie dostępnej literatury nawiązującej do przedmiotu pracy, aby uzyskać pełniejszy obraz omawianego zagadnienia oraz
+określić znaczenie tych źródeł dla projektowania własnego rozwiązania.
+
+\section{Analiza wykorzystanych źródeł}
+
+\subsection{Standardy USB, MIDI i USB-MIDI}
+
+Podstawowymi źródłami potrzebnymi do zrozumienia obsługi urządzeń USB-MIDI 1.0 są specyfikacje standardów USB i MIDI 1.0 oraz specyfikacja klasy urządzeń USB-MIDI 1.0.
+Analizie poddano następujące dokumenty: \enquote{Universal Serial Bus Specification, Revision 2.0}, \enquote{MIDI 1.0 Detailed Specification} oraz
+\enquote{Universal Serial Bus Device Class Definition for MIDI Devices, Release 1.0}. Każdy z nich dotyczy różnych aspektów badanego zagadnienia.
+
+Specyfikacja USB 2.0 jest obszernym dokumentem zawierającym opis konstrukcji magistrali, od jej fizycznej budowy po warstwę logiczną. Jest punktem wyjścia do zrozumienia działania
+urządzeń USB i tworzenia sterowników. Jednocześnie zakres tego dokumentu można uznać za zbyt szeroki dla tematyki niniejszej pracy - obejmuje bardzo wszechstronny zakres wiedzy
+na temat działania tej magistrali. Tak szczegółowe poznanie tych zagadnień nie jest konieczne do zaimplementowania własnego sterownika USB, ponieważ niskopoziomowa obsługa magistrali jest już
+realizowana przez jądro Linux. Natomiast część specyfikacji znajdująca się w rozdziale piątym \enquote{USB Data Flow Model}, opisująca logiczny przepływ danych między hostem a urządzeniem,
+logiczną reprezentację urządzenia oraz typy transferów, jest potrzebna do dalszego przeglądu specyfikacji i dokumentacji. Niezbędne jest między innymi zapoznanie się z pojęciami interfejsu,
+endpointu, a także z typami transferów USB, które są kluczowe dla zrozumienia specyfikacji USB-MIDI.
+
+Specyfikacja MIDI 1.0 jest dokumentem opisującym zasady działania urządzeń MIDI. Znajdują się w niej między innymi opis fizycznej konstrukcji interfejsu, format przesyłanych danych, spis
+zdefiniowanych komunikatów oraz reguły ich wysyłania i odbierania. W kontekście przedmiotu pracy najważniejsze są zasady kodowania komunikatów MIDI oraz ich zmienna długość. Zagadnienia
+te zostaną dokładniej opisane w rozdziale drugim. Zakres dokumentu jednak również można uznać za znacznie wykraczający poza kontekst implementacji sterownika. Znaczna jego część skupia
+się na znaczeniu komunikatów i ich implementacji po stronie urządzeń MIDI. Są to ważne aspekty z punktu widzenia konstruowania takich urządzeń i pisania oprogramowania interpretującego
+komunikaty MIDI, natomiast w przypadku tworzenia sterownika szczególne znaczenie ma warstwa transportowa.
+
+Specyfikacja klasy urządzeń USB-MIDI 1.0 jest znacznie zwięźlejsza od dwóch poprzednich dokumentów i bezpośrednio związana z przedmiotem pracy.
+W dokumencie znajdują się między innymi przedstawienie interfejsu MIDIStreaming i to, jakie miejsce zajmuje w hierarchii USB, model funkcjonalny urządzenia USB-MIDI, opis transportu
+komunikatów MIDI przez USB, zdefiniowanie pakietu USB-MIDI oraz wskazanie deskryptorów opisujących właściwości danego urządzenia. W kontekście pisania własnego sterownika szczególnie
+istotne jest zapoznanie się z logicznym modelem urządzenia USB-MIDI, sposobem realizowania transportu USB, konstrukcją pakietów, a także z deskryptorami klasowymi. Dokładniejszy opis
+tych zagadnień zostanie umieszczony w rozdziale drugim, natomiast na tym etapie zawarto krótkie ich podsumowanie. Funkcjonalność urządzenia USB jest opisywana za pomocą konfiguracji,
+interfejsów i endpointów. W przypadku urządzeń USB-MIDI przepływ danych realizuje interfejs MIDIStreaming. Endpointy interfejsu MIDIStreaming są powiązane z logicznymi wejściami
+i wyjściami, które są reprezentowane przez Embedded MIDI Jacks. Transport MIDI jest realizowany za pomocą transferów Bulk, czyli jednego z czterech podstawowych typów transferów USB.
+Dany endpoint ma określony kierunek transmisji i maksymalny rozmiar pakietu, który może obsłużyć. Wszystkie te informacje są potrzebne do obsługi danego urządzenia i są one podane w
+deskryptorach, które sterownik musi sparsować.
+
+Każdy z trzech przeanalizowanych dokumentów jest potrzebny do zrozumienia standardów USB i MIDI. Jednak w kontekście tworzenia własnego rozwiązania zdecydowanie najważniejsza jest
+specyfikacja klasy urządzeń USB-MIDI 1.0, ponieważ zawiera w sobie szczegółowe informacje dotyczące struktury i sposobu przesyłania danych przez urządzenia zgodne z tym standardem.
+Natomiast pozostałe dwa dokumenty stanowią fundament do zrozumienia mechanizmów USB i struktury przesyłanych komunikatów MIDI, i powinny zostać przeanalizowane przed specyfikacją USB-MIDI.
+Z tego powodu można stwierdzić, że wszystkie trzy specyfikacje nawzajem się dopełniają.
+
+\subsection{Literatura i dokumentacja dotycząca sterowników w systemie Linux}
+
+Niniejsza sekcja jest poświęcona wybranym źródłom opisującym konstrukcję sterowników w jądrze Linux. Analizie poddano książkę \enquote{Linux Device Drivers, Third Edition}, aktualną
+dokumentację jądra Linux, dokumentację podsystemu ALSA oraz szkielet sterownika USB znajdujący się w repozytorium Linux.
+
+Książka \enquote{Linux Device Drivers, Third Edition} przedstawia podstawy tworzenia modułów i sterowników jądra Linux. Jest udostępniona na licencji Creative Commons Attribution-ShareAlike 2.0,
+która pozwala na jej kopiowanie i rozpowszechnianie. Ze względu na szeroki zakres poruszanych zagadnień oraz łatwą dostępność, publikacja ta została wykorzystana jako jedno ze źródeł w
+trakcie tworzenia sterownika. Książka obejmuje osiemnaście rozdziałów, w których znajdują się między innymi instrukcja budowania i uruchamiania modułów jądra, opisy mechanizmów
+wykorzystywanych w kodzie modułów, a także instrukcje tworzenia różnych typów sterowników takich jak PCI, USB, sieciowe, TTY i urządzeń blokowych. Z punktu widzenia tworzenia własnego
+sterownika USB-MIDI największe znaczenie mają rozdziały drugi \enquote{Building and Running Modules}, trzeci \enquote{Char Drivers}, piąty \enquote{Concurrency and Race Conditions},
+ósmy \enquote{Allocating Memory} i trzynasty \enquote{USB Drivers}. Trzeci rozdział jest przydatny przy konstrukcji sterownika w wersji uproszczonej, która korzysta z interfejsu
+urządzenia znakowego, jednak zakres ten nie dotyczy sterownika korzystającego z podsystemu ALSA, ponieważ sterownik nie rejestruje w tym przypadku własnego urządzenia znakowego ani nie
+implementuje własnych operacji \texttt{read()} i \texttt{write()}. Dane są udostępniane za pomocą standardowego interfejsu ALSA RawMIDI. Pozostałe rozdziały natomiast obejmują mechanizmy, które są
+stosowane niezależnie od wykorzystywanego interfejsu komunikacji z urządzeniem. Szczególne znaczenie dla tworzenia obu wersji sterownika ma rozdział trzynasty, który opisuje
+rejestrację sterownika, wykrywanie i odłączanie urządzenia oraz wykonywanie asynchronicznych transmisji z użyciem URB (USB Request Block). Książka przedstawia tworzenie własnych modułów jądra w podręcznikowy
+sposób, natomiast oparta jest na wersji 2.6.10 jądra Linux z 2004 roku. Należy więc traktować ją jako źródło koncepcyjnej wiedzy, którą należy uzupełnić o aktualną dokumentację Linux.
+Publikacja ta również nie zawiera informacji o podsystemie ALSA.
+
+Aktualna dokumentacja kernela dostępna jest pod adresem \url{https://docs.kernel.org}. Jest to bardzo obszerny dokument, który obejmuje między innymi szczegółowy opis poszczególnych podsystemów
+jądra i dostępnych interfejsów programistycznych. Analiza tego źródła została więc ograniczona do jego elementów w szczególności przydatnych z punktu widzenia przedmiotu pracy, którymi są
+sekcje \href{https://docs.kernel.org/driver-api/usb/usb.html#the-linux-usb-host-side-api}{\enquote{Linux-USB Host Side API}} i \href{https://docs.kernel.org/sound/kernel-api/alsa-driver-api.html}{\enquote{ALSA Driver API}}.
+
+Dokumentacja \enquote{The Linux-USB Host Side API} dokładnie przedstawia aktualny interfejs programistyczny związany z obsługą urządzeń USB przez hosta. Opisuje między innymi model sterownika USB,
+reprezentację urządzeń i interfejsów, dostęp do deskryptorów oraz funkcje związane z tworzeniem, przekazywaniem i anulowaniem żądań URB. Materiał ten ma charakter referencyjny - 
+dokumentuje przeznaczenie funkcji, ich argumenty, wartości zwracane i istotne warunki użycia, ale nie prowadzi czytelnika przez cały proces tworzenia sterownika. Dokumentacja ta stanowi
+więc uzupełnienie informacji znajdujących się w książce \enquote{Linux Device Drivers, Third Edition}, która skupia się na wytłumaczeniu tych pojęć, natomiast bazuje na starej wersji
+jądra.
+
+Dokumentacja \enquote{The ALSA Driver API} została wykorzystana w trakcie tworzenia drugiej wersji sterownika, która jest zintegrowana z ALSA. Przy tworzeniu własnej implementacji sterownika
+szczególne znaczenie mają fragmenty poświęcone zarządzaniu strukturą karty dźwiękowej oraz sposobowi tworzenia urządzenia RawMIDI, zarządzania jego podstrumieniami wejściowymi i wyjściowymi
+oraz przekazywania danych pomiędzy sterownikiem a buforami ALSA. Dokument ten również ma charakter referencyjny i nie przedstawia pełnego procesu tworzenia sterownika. W dalszej części
+rozdziału analizę uzupełniono o istniejący sterownik USB-MIDI ze źródeł repozytorium Linux.
+
+W repozytorium Linux znajduje się również przykładowy kod sterownika USB o nazwie usb-skeleton.c dostępny pod adresem \url{https://github.com/torvalds/linux/blob/master/drivers/usb/usb-skeleton.c}.
+Sterownik wystawia standardowy interfejs urządzenia znakowego do komunikacji z przestrzenią użytkownika, więc ma większe znaczenie z perspektywy implementowania uproszczonej wersji sterownika
+USB-MIDI, bazującego właśnie na tym sposobie wymiany informacji. Rozwiązanie korzysta z operacji \texttt{read()}, \texttt{write()}, \texttt{open()}, \texttt{release()} i \texttt{flush()}, zdefiniowanych w strukturze \texttt{file\_operations}.
+Są to funkcje wywoływane w trakcie interakcji userspace z plikiem urządzenia znakowego i stanowią mechanizm wymiany danych ze sterownikiem. Kod obejmuje również transfery USB za pomocą
+asynchronicznie obsługiwanych struktur URB, synchronizację dostępu do współdzielonych danych, obsługę odłączenia urządzenia i zwalnianie zasobów. W tym zakresie jest odpowiednim przykładem dla
+implementacji własnego rozwiązania niezależnie od warstwy komunikacyjnej.
+
+Wszystkie przeanalizowane źródła w sekcji są równie ważne z perspektywy tworzenia własnego rozwiązania. Jednak ich przydatność jest różna w zależności od etapu implementacji sterownika.
+Na samym początku najbardziej odpowiednim źródłem jest książka \enquote{Linux Device Drivers, Third Edition}, która przeprowadza czytelnika przez najważniejsze koncepty związane z pisaniem
+modułów jądra Linux. Następnie przeanalizowanie szkieletu sterownika USB pozwala na porównanie wiedzy teoretycznej wyniesionej z książki z jej zastosowaniem w rzeczywistym kodzie. Ostatecznie,
+w trakcie pisania własnego kodu, należy korzystać z aktualnej dokumentacji Linux, aby implementacja była spójna z obowiązującymi interfejsami i mechanizmami udostępnianymi przez jądro.
+Dokumentacja ALSA pełni podobną funkcję w przypadku drugiej wersji sterownika, dostarczając informacji potrzebnych do utworzenia urządzenia RawMIDI i połączenia go z warstwą komunikacji USB.
+
+\section{Analiza istniejącej obsługi urządzeń USB-MIDI w systemie Linux}
+Systemowa obsługa urządzeń USB-MIDI w jądrze Linux znajduje się w katalogu \url{https://github.com/torvalds/linux/tree/master/sound/usb}. Rozpoznawaniem urządzeń zgodnych z klasami
+USB Audio i USB-MIDI zajmuje się moduł snd-usb-audio, natomiast obsługa MIDI 1.0 została wydzielona do pliku midi.c, kompilowanego jako osobny moduł pomocniczy snd-usbmidi-lib. W jądrze znajduje
+się również kod midi2.c odpowiadający za nowszy standard MIDI 2.0, więc ze względu na zakres pracy nie poddano go analizie. Natomiast midi.c jest rozwiązaniem referencyjnym dla wersji sterownika USB-MIDI
+korzystającego z podsystemu ALSA, implementowanego w ramach niniejszej pracy.
+
+Architekturę obsługi urządzeń USB-MIDI można przedstawić w sposób warstwowy, przechodząc od urządzenia do aplikacji użytkownika:
+\begin{enumerate}
+    \item Urządzenie USB-MIDI
+    \item Sterownik kontrolera hosta
+    \item Linux USB Core
+    \item Moduły snd-usb-audio i snd-usbmidi-lib (midi.c)
+    \item ALSA RawMIDI
+    \item Aplikacja użytkownika
+\end{enumerate}
+Urządzenie implementuje protokół USB i klasę MIDI, udostępnia interfejsy oraz endpointy, które definiują
+sposób transferu i jego kierunek. Sterownik kontrolera hosta realizuje niskopoziomową obsługę magistrali - planowanie transferów, obsługę przerwań i komunikację ze sprzętem. Linux USB
+Core jest warstwą pośrednią pomiędzy niskopoziomową obsługą USB a sterownikiem danego urządzenia. Wystawia interfejs programistyczny umożliwiający uzyskanie informacji o danym urządzeniu
+w postaci deskryptorów klasowych oraz umożliwia realizację transferów za pomocą struktur URB. Kod midi.c odpowiada za kierowanie transmisją USB i przekształca dane pomiędzy formatem pakietów
+USB-MIDI a strumieniem bajtów MIDI. ALSA RawMIDI łączy sterownik z aplikacją użytkownika, udostępnia ustandaryzowany interfejs komunikacji w postaci podstrumieni wejściowych i wyjściowych,
+a także buforuje przesyłane dane. Aplikacja użytkownika, dzięki zastosowaniu kolejnych warstw abstrakcji, zajmuje się jedynie odczytywaniem bądź wysyłaniem komunikatów MIDI zgodnie ze
+specyfikacją MIDI 1.0.
+
+Analizę sterownika midi.c przeprowadzono według kolejności głównych etapów jego działania: inicjalizacji struktur, rozpoznania endpointów i portów MIDI, utworzenia urządzenia RawMIDI,
+przygotowania transmisji USB, obsługi przepływu danych oraz odłączenia urządzenia.
+
+Kod midi.c nie definiuje własnej funkcji \texttt{probe()}. Rozpoznanie urządzenia i podstawowa inicjalizacja są realizowane przez nadrzędną część snd-usb-audio. Komponent MIDI udostępnia
+funkcję \texttt{\seqsplit{\_\_snd\_usbmidi\_create()}}, wywoływaną przez nadrzędny moduł w celu utworzenia obsługi MIDI dla rozpoznanego interfejsu urządzenia. Na tym etapie przygotowywana jest
+główna struktura sterownika \texttt{\seqsplit{snd\_usb\_midi}} oraz ustalane są dostępne endpointy i logiczne porty MIDI.
+
+W przypadku standardowego interfejsu MIDIStreaming konfiguracja endpointów jest ustalana na podstawie deskryptorów klasowych, z których sterownik odczytuje między innymi liczbę Embedded
+MIDI Jacks. Każdemu z nich odpowiada jeden numer kabla, a zbiór aktywnych kabli jest zapisywany w postaci maski bitowej. Na podstawie łącznej liczby kabli tworzone jest urządzenie RawMIDI
+wraz z odpowiednią liczbą podstrumieni wejściowych i wyjściowych. Następnie tworzone są właściwe struktury endpointów i portów oraz ich powiązania z podstrumieniami RawMIDI. Struktura karty
+dźwiękowej ALSA jest tworzona przez snd-usb-audio i zostaje przekazana do sterownika.
+
+Endpointy wejściowe i wyjściowe są reprezentowane osobnymi strukturami ze względu na różnice w działaniu przepływu danych w obu kierunkach. Dla każdego z nich jest tworzona pula siedmiu
+struktur URB i odpowiadających im buforów. Pozwala to na maksymalne wysycenie transferu USB i zmniejszenie przerw w transmisji.
+
+Główna struktura sterownika przechowuje również wskaźnik do struktury \texttt{\seqsplit{usb\_protocol\_ops}} zawierającej funkcje przetwarzające dane wejściowe i wyjściowe, jest to dodatkowa warstwa
+abstrakcji pozwalająca na wybór odpowiednich operacji w zależności od charakterystyki urządzenia. O wyborze decyduje struktura \texttt{\seqsplit{snd\_usb\_audio\_quirk}} przekazywana
+przez moduł snd-usb-audio. Przechowuje ona informacje o nietypowych zachowaniach urządzeń. Mechanizm ten rozszerza zakres obsługiwanych urządzeń o modele, które nie realizują standardu USB-MIDI
+w sposób w pełni zgodny ze specyfikacją lub wymagają dodatkowej konfiguracji. W przypadku takich urządzeń sterownik może korzystać z alternatywnej ścieżki konfiguracji, w
+której endpointy wykrywane są na podstawie standardowych deskryptorów USB. 
+
+Odbiór danych z urządzenia rozpoczyna się przy otwarciu pierwszego wejściowego podstrumienia RawMIDI. Wówczas wszystkie struktury URB endpointów wejściowych są przekazywane do USB Core funkcją
+\texttt{\seqsplit{usb\_submit\_urb()}}, dzięki czemu host stale oczekuje na dane z urządzenia. Po zakończeniu transferu USB Core wywołuje w kontekście przerwania funkcję zwrotną \texttt{\seqsplit{snd\_usbmidi\_in\_urb\_complete()}},
+która przekazuje odebrany bufor do funkcji \texttt{input()} - zastosowana jest tutaj abstrakcja z \texttt{\seqsplit{usb\_protocol\_ops}}, więc w zależności od urządzenia operacja może się różnić. W ramach
+standardowego protokołu funkcja ma za zadanie podzielić bufor z URB na pakiety USB-MIDI, przekonwertować je na standardowe komunikaty MIDI i za pomocą \texttt{\seqsplit{snd\_rawmidi\_receive()}}
+przekazać do odpowiedniego podstrumienia ALSA. Na koniec URB jest ponownie przekazywany do USB Core, co zapewnia ciągłość odbioru.
+
+Wysyłanie danych do urządzenia rozpoczyna się w funkcji \texttt{\seqsplit{snd\_usbmidi\_output\_trigger()}}, która sygnalizuje, że w buforze podstrumienia znajdują się dane do wysłania. Wówczas kolejkowane jest wykonanie
+funkcji, której zadaniem jest wywołanie \texttt{\seqsplit{snd\_usbmidi\_do\_output()}}. Zastosowanie kolejki pozwala na szybkie zakończenie się funkcji trigger, która jest wykonywana w kontekście
+nieblokującym. Funkcja przegląda w pętli struktury URB i wypełnia każdą wolną danymi. Za wypełnianie odpowiada funkcja \texttt{output()}, która wykonuje konwersję komunikatów MIDI do
+pakietów USB-MIDI - tutaj również jest zastosowana abstrakcja z \texttt{\seqsplit{usb\_protocol\_ops}}. Parsowanie odbywa się przechwytując po kolei bajty z buforów ALSA za pomocą funkcji
+\texttt{\seqsplit{snd\_rawmidi\_transmit}}, ponieważ komunikaty MIDI mają zmienną długość, a pakiety USB-MIDI są stałej długości. Przy wysyceniu bufora wyjściowego pakietami
+następuje przekazanie URB do USB Core. Transmisja jest kontynuowana w funkcji zwrotnej \texttt{\seqsplit{snd\_usbmidi\_out\_urb\_complete()}},, która między innymi oznacza dany URB jako nieaktywny i ponownie
+wywołuje \texttt{\seqsplit{snd\_usbmidi\_do\_output()}}.
+
+Kod sterownika definiuje również funkcję \texttt{\seqsplit{snd\_usbmidi\_disconnect()}} obsługującą odłączenie urządzenia. Ustawia synchronizowaną flagę \texttt{disconnected} znajdującą się
+w głównej strukturze sterownika, aby poinformować wszystkie operacje o zakończeniu działania. Wykonuje także między innymi zakończenie zakolejkowanej pracy, zabicie struktur URB i
+zwolnienie danych powiązanych z endpointami. Za jej wywołanie odpowiada moduł snd-usb-audio, ponieważ podobnie jak w przypadku \texttt{probe()}, midi.c nie definiuje własnej funkcji
+\texttt{disconnect()}. Główna struktura sterownika jest natomiast zwalniana dopiero wraz z urządzeniem RawMIDI, ponieważ w chwili odłączenia aplikacje mogą nadal mieć otwarte jego pliki.
+
+Rozwiązanie midi.c ma znacznie szerszy zakres niż sterownik implementowany w ramach niniejszej pracy, w szczególności ze względu na obsługę urządzeń niezgodnych z USB-MIDI 1.0 oraz
+integrację z modułem snd-usb-audio. Natomiast analiza wykazała, że systemowy sterownik spełnia ten sam ogólny cel, czyli połączenie transportu USB z interfejsem ALSA RawMIDI, dlatego
+posłużył jako punkt odniesienia przy projektowaniu własnej implementacji, opisanej w rozdziale czwartym. Zakres własnego sterownika ograniczono do urządzeń zgodnych ze standardem
+USB-MIDI 1.0, bez mechanizmu obsługi urządzeń nietypowych i alternatywnych formatów danych.
+
+\section{Podsumowanie}
+
+Analiza przeprowadzona w niniejszym rozdziale pozwoliła określić najważniejsze źródła wiedzy potrzebne do implementacji własnego sterownika USB-MIDI 1.0 oraz ich rolę na poszczególnych
+etapach pracy.
+
+Specyfikacja USB 2.0 pozwoliła zrozumieć logiczny model przepływu danych przez magistralę i przyswoić pojęcia z tym związane. Specyfikacja MIDI 1.0 stanowiła podstawę do zrozumienia budowy komunikatów MIDI. Natomiast
+specyfikacja USB-MIDI 1.0 uzupełniła te informacje o wymagania, które musi spełnić sterownik: strukturę deskryptorów, sposób transportu danych i format pakietów USB-MIDI.
+
+Książka \enquote{Linux Device Drivers, Third Edition} oraz dokumentacja i źródła jądra Linux pomogły w przełożeniu wymagań wynikających ze specyfikacji na sterownik w jądrze Linux. Dokumentacja
+ALSA pozwoliła na uzupełnienie źródeł o działanie interfejsu RawMIDI, potrzebnego do implementacji wersji drugiej sterownika.
+
+Sterownik midi.c pokazał działanie produkcyjnej obsługi USB-MIDI w jądrze Linux. Analiza kodu modułu wykazała, że obsługuje wiele przypadków nietypowych, które nie są zawarte w
+specyfikacjach. Ograniczono zatem zakres własnego rozwiązania do obsługi standardowych urządzeń USB-MIDI 1.0.
