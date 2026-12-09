@@ -16,7 +16,6 @@
 #define MIDI_INTERFACE_SUBCLASS 3
 #define MIDI_INTERFACE_PROTOCOL 0
 
-#define MIDI_EVENT_SIZE 3
 #define MIDI_USB_EVENT_SIZE 4
 
 #define MIDI_MAX_PORTS 16
@@ -28,7 +27,6 @@ struct midi_port
     unsigned int endpoint_index;
     unsigned int cable_number;
 	u8 jack_id;
-    bool active;
 	char name[64];
 };
 
@@ -44,6 +42,7 @@ struct midi_in_endpoint
 	u16 running_mask;
 	unsigned int num_ports;
 	spinlock_t lock;
+	bool urb_active;
 };
 
 struct midi_out_endpoint
@@ -112,8 +111,99 @@ static void midi_delete(struct kref *refCount)
 	kfree(dev);
 }
 
+static unsigned int midi_cin_length(unsigned int cin)
+{
+    switch (cin)
+    {
+        case 0x5:
+        case 0xF: return 1;
+        case 0x2:
+        case 0x6:
+        case 0xC:
+        case 0xD: return 2;
+        case 0x3:
+        case 0x4:
+        case 0x7:
+        case 0x8:
+        case 0x9:
+        case 0xA:
+        case 0xB:
+        case 0xE: return 3;
+        default: return 0;
+    }
+}
+
 static void midi_bulk_in_callback(struct urb *urb)
 {
+    struct midi_in_endpoint *ep = urb->context;
+    unsigned char *buffer = urb->transfer_buffer;
+    unsigned long flags;
+    bool resubmit = false;
+    if (urb->status)
+    {
+        switch (urb->status)
+        {
+            case -ENOENT:
+            case -ECONNRESET:
+            case -ESHUTDOWN:
+            case -EPERM:
+                break;
+            case -EPIPE:
+                printk(KERN_ERR "input endpoint stalled\n");
+                break;
+            case -ETIME:
+                printk(KERN_ERR "input urb timed out\n");
+                break;
+            default:
+                printk(KERN_ERR "read urb finished with status %d\n", urb->status);
+                break;
+        }
+        spin_lock_irqsave(&ep->lock, flags);
+        ep->urb_active = false;
+        ep->running_mask = 0;
+        spin_unlock_irqrestore(&ep->lock, flags);
+
+        return;
+    }
+    for (size_t i = 0; i < urb->actual_length; i += MIDI_USB_EVENT_SIZE)
+    {
+        unsigned char *packet = &buffer[i];
+        unsigned int cable = packet[0] >> 4;
+        unsigned int cin = packet[0] & 0x0F;
+        unsigned int length = midi_cin_length(cin);
+        struct midi_port *port;
+        bool cable_running;
+        if (!length || cable >= MIDI_MAX_PORTS)
+            continue;
+        spin_lock_irqsave(&ep->lock, flags);
+        cable_running = (ep->cable_mask & (1u << cable)) && (ep->running_mask & (1u << cable));
+        spin_unlock_irqrestore(&ep->lock, flags);
+        if (!cable_running)
+            continue;
+        port = &ep->ports[cable];
+        if (!port->substream)
+            continue;
+        snd_rawmidi_receive(port->substream, &packet[1], length);
+    }
+    spin_lock_irqsave(&ep->lock, flags);
+    if (ep->running_mask && !READ_ONCE(ep->dev->disconnected))
+        resubmit = true;
+    else
+        ep->urb_active = false;
+    spin_unlock_irqrestore(&ep->lock, flags);
+    if (resubmit)
+    {
+        int retval;
+        retval = usb_submit_urb(urb, GFP_ATOMIC);
+        if (retval < 0)
+        {
+            spin_lock_irqsave(&ep->lock, flags);
+            ep->urb_active = false;
+			ep->running_mask = 0;
+            spin_unlock_irqrestore(&ep->lock, flags);
+            printk(KERN_ERR "failed to resubmit input urb: %d\n", retval);
+        }
+    }
 }
 
 static void midi_bulk_out_callback(struct urb *urb)
@@ -122,6 +212,24 @@ static void midi_bulk_out_callback(struct urb *urb)
 
 static int midi_input_open(struct snd_rawmidi_substream *substream)
 {
+    struct midi_device *dev;
+    struct midi_port *port;
+	dev = substream->rmidi->private_data;
+    if (substream->number >= dev->num_input_ports)
+        return -ENODEV;
+    port = dev->input_port_map[substream->number];
+    if (!port)
+        return -ENODEV;
+    mutex_lock(&dev->io_mutex);
+    if (dev->disconnected)
+    {
+        mutex_unlock(&dev->io_mutex);
+        return -ENODEV;
+    }
+	kref_get(&dev->refCount);
+    mutex_unlock(&dev->io_mutex);
+
+    return 0;
 }
 
 static int midi_output_open(struct snd_rawmidi_substream *substream)
@@ -131,6 +239,10 @@ static int midi_output_open(struct snd_rawmidi_substream *substream)
 
 static int midi_input_close(struct snd_rawmidi_substream *substream)
 {
+	struct midi_device *dev;
+	dev = substream->rmidi->private_data;
+	kref_put(&dev->refCount, midi_delete);
+
     return 0;
 }
 
@@ -141,6 +253,53 @@ static int midi_output_close(struct snd_rawmidi_substream *substream)
 
 static void midi_input_trigger(struct snd_rawmidi_substream *substream, int up)
 {
+	struct midi_device *dev;
+    struct midi_port *port;
+    struct midi_in_endpoint *ep;
+    unsigned long flags;
+    bool submit = false;
+	dev = substream->rmidi->private_data;
+    if (READ_ONCE(dev->disconnected))
+    	return;
+	if (substream->number >= dev->num_input_ports)
+        return;
+    port = dev->input_port_map[substream->number];
+    if (!port)
+        return;
+    ep = &dev->in_endpoints[port->endpoint_index];
+    spin_lock_irqsave(&ep->lock, flags);
+	if (READ_ONCE(dev->disconnected))
+    {
+        spin_unlock_irqrestore(&ep->lock, flags);
+		return;
+    }
+    if (up)
+    {
+        ep->running_mask |= (1u << port->cable_number);
+		if (!ep->urb_active)
+        {
+            ep->urb_active = true;
+            submit = true;
+        }
+    }
+    else
+    {
+        ep->running_mask &= ~(1u << port->cable_number);
+    }
+    spin_unlock_irqrestore(&ep->lock, flags);
+    if (submit)
+    {
+        int retval;
+        retval = usb_submit_urb(ep->urb, GFP_ATOMIC);
+        if (retval < 0)
+        {
+            spin_lock_irqsave(&ep->lock, flags);
+            ep->urb_active = false;
+            ep->running_mask &= ~(1u << port->cable_number);
+            spin_unlock_irqrestore(&ep->lock, flags);
+			printk(KERN_ERR "failed to submit input urb: %d\n", retval);
+        }
+    }
 }
 
 static void midi_output_trigger(struct snd_rawmidi_substream *substream, int up)
@@ -281,6 +440,7 @@ static int midi_probe(struct usb_interface *interface, const struct usb_device_i
 				retval = -ENOMEM;
 				goto error;
 			}
+			usb_fill_bulk_urb(ep->urb, dev->udev, usb_rcvbulkpipe(dev->udev, ep->endpoint_addr), ep->buffer, ep->packet_size, midi_bulk_in_callback, ep);
 			num_ports = midi_parse_jacks(host_ep->extra, host_ep->extralen, dev, dev->num_in_endpoints-1, true, ep->ports, &ep->cable_mask);
 			if (num_ports < 0)
 			{
@@ -419,9 +579,29 @@ static void midi_disconnect(struct usb_interface *interface)
 	mutex_unlock(&dev->io_mutex);
 	snd_card_disconnect(dev->card);
 	for (size_t i = 0; i < dev->num_in_endpoints; ++i)
-        usb_kill_urb(dev->in_endpoints[i].urb);
+    {
+        struct midi_in_endpoint *ep = &dev->in_endpoints[i];
+		unsigned long flags;
+		spin_lock_irqsave(&ep->lock, flags);
+        ep->running_mask = 0;
+		spin_unlock_irqrestore(&ep->lock, flags);
+        usb_poison_urb(ep->urb);
+        spin_lock_irqsave(&ep->lock, flags);
+        ep->urb_active = false;
+        spin_unlock_irqrestore(&ep->lock, flags);
+    }
     for (size_t i = 0; i < dev->num_out_endpoints; ++i)
-        usb_kill_urb(dev->out_endpoints[i].urb);
+    {
+        struct midi_out_endpoint *ep = &dev->out_endpoints[i];
+		unsigned long flags;
+        spin_lock_irqsave(&ep->lock, flags);
+		ep->running_mask = 0;
+		spin_unlock_irqrestore(&ep->lock, flags);
+        usb_poison_urb(ep->urb);
+        spin_lock_irqsave(&ep->lock, flags);
+        ep->urb_active = false;
+        spin_unlock_irqrestore(&ep->lock, flags);
+   	}
 	printk(KERN_DEBUG "Device disconnected: %s %s\n", dev->udev->manufacturer, dev->udev->product);
 	kref_put(&dev->refCount, midi_delete);
 }

@@ -1,3 +1,1 @@
-szkic sterownika alsa rawmidi
-sterownik teraz obejmuje pelniejsze midi 1.0 - wiele endpointow i jackow midi
-poki co brak faktycznych operacji io
+sterownik alsa teraz obejmuje transfer Bulk in i korzysta z podstrumieni alsa do przesylania danych
