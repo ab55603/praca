@@ -20,6 +20,24 @@
 
 #define MIDI_MAX_PORTS 16
 
+enum midi_parser_state
+{
+    MIDI_PARSER_IDLE,
+    MIDI_PARSER_MESSAGE,
+    MIDI_PARSER_SYSEX
+};
+
+struct midi_parser
+{
+    enum midi_parser_state state;
+    u8 running_status;
+    u8 message[3];
+    unsigned int message_length;
+    unsigned int expected_length;
+    u8 sysex[3];
+    unsigned int sysex_length;
+};
+
 struct midi_port
 {
     struct midi_device *dev;
@@ -28,6 +46,7 @@ struct midi_port
     unsigned int cable_number;
 	u8 jack_id;
 	char name[64];
+    struct midi_parser parser;
 };
 
 struct midi_in_endpoint
@@ -59,6 +78,7 @@ struct midi_out_endpoint
 	unsigned int num_ports;
 	spinlock_t lock;
     bool urb_active;
+    struct work_struct work;
 };
 
 struct midi_device
@@ -206,8 +226,42 @@ static void midi_bulk_in_callback(struct urb *urb)
     }
 }
 
+static void midi_do_output(struct midi_out_endpoint *ep);
+
 static void midi_bulk_out_callback(struct urb *urb)
 {
+    struct midi_out_endpoint *ep = urb->context;
+    unsigned long flags;
+    if (urb->status)
+    {
+        switch (urb->status)
+        {
+            case -ENOENT:
+            case -ECONNRESET:
+            case -ESHUTDOWN:
+            case -EPERM:
+                break;
+            case -EPIPE:
+                printk(KERN_ERR "output endpoint stalled\n");
+                break;
+            case -ETIME:
+                printk(KERN_ERR "output urb timed out\n");
+                break;
+            default:
+                printk(KERN_ERR "write urb finished with status %d\n", urb->status);
+                break;
+        }
+        spin_lock_irqsave(&ep->lock, flags);
+        ep->urb_active = false;
+        ep->running_mask = 0;
+        spin_unlock_irqrestore(&ep->lock, flags);
+
+        return;
+    }
+    spin_lock_irqsave(&ep->lock, flags);
+    ep->urb_active = false;
+    spin_unlock_irqrestore(&ep->lock, flags);
+    midi_do_output(ep);
 }
 
 static int midi_input_open(struct snd_rawmidi_substream *substream)
@@ -234,6 +288,24 @@ static int midi_input_open(struct snd_rawmidi_substream *substream)
 
 static int midi_output_open(struct snd_rawmidi_substream *substream)
 {
+    struct midi_device *dev;
+    struct midi_port *port;
+    dev = substream->rmidi->private_data;
+    if (substream->number >= dev->num_output_ports)
+        return -ENODEV;
+    port = dev->output_port_map[substream->number];
+    if (!port)
+        return -ENODEV;
+    mutex_lock(&dev->io_mutex);
+    if (dev->disconnected)
+    {
+        mutex_unlock(&dev->io_mutex);
+        return -ENODEV;
+    }
+    memset(&port->parser, 0, sizeof(port->parser));
+    kref_get(&dev->refCount);
+    mutex_unlock(&dev->io_mutex);
+
     return 0;
 }
 
@@ -248,6 +320,10 @@ static int midi_input_close(struct snd_rawmidi_substream *substream)
 
 static int midi_output_close(struct snd_rawmidi_substream *substream)
 {
+    struct midi_device *dev;
+    dev = substream->rmidi->private_data;
+    kref_put(&dev->refCount, midi_delete);
+
     return 0;
 }
 
@@ -302,8 +378,254 @@ static void midi_input_trigger(struct snd_rawmidi_substream *substream, int up)
     }
 }
 
+static void midi_emit_message(struct midi_port *port, struct urb *urb, u8 cin)
+{
+    struct midi_parser *parser = &port->parser;
+    unsigned char *buf = (unsigned char *)urb->transfer_buffer+urb->transfer_buffer_length;
+    buf[0] = (port->cable_number << 4) | cin;
+    buf[1] = parser->message[0];
+    buf[2] = parser->message_length > 1 ? parser->message[1] : 0;
+    buf[3] = parser->message_length > 2 ? parser->message[2] : 0;
+    urb->transfer_buffer_length += MIDI_USB_EVENT_SIZE;
+}
+
+static void midi_process_channel_status(struct midi_port *port, u8 byte)
+{
+    struct midi_parser *parser = &port->parser;
+    unsigned int length = midi_cin_length(byte >> 4);
+    if (length == 0)
+        return;
+    parser->running_status = byte;
+    parser->state = MIDI_PARSER_MESSAGE;
+    parser->message[0] = byte;
+    parser->message_length = 1;
+    parser->expected_length = length;
+}
+
+static void midi_process_system_status(struct midi_port *port, u8 byte, struct urb *urb)
+{
+    struct midi_parser *parser = &port->parser;
+    parser->running_status = 0;
+    parser->message[0] = byte;
+    parser->message_length = 1;
+    switch (byte)
+    {
+        case 0xF0:
+            parser->state = MIDI_PARSER_SYSEX;
+            parser->sysex[0] = 0xF0;
+            parser->sysex_length = 1;
+            return;
+        case 0xF1:
+        case 0xF3:
+            parser->expected_length = 2;
+            parser->state = MIDI_PARSER_MESSAGE;
+            return;
+        case 0xF2:
+            parser->expected_length = 3;
+            parser->state = MIDI_PARSER_MESSAGE;
+            return;
+        case 0xF6:
+            midi_emit_message(port, urb, 0x5);
+            break;
+        case 0xF7:
+            break;
+        default:
+            break;
+    }
+    parser->state = MIDI_PARSER_IDLE;
+    parser->message_length = 0;
+    parser->expected_length = 0;
+}
+
+static void midi_process_data_byte(struct midi_port *port, u8 byte, struct urb *urb)
+{
+    struct midi_parser *parser = &port->parser;
+    if (parser->state == MIDI_PARSER_IDLE)
+    {
+        if (!parser->running_status)
+            return;
+        parser->message[0] = parser->running_status;
+        parser->message_length = 1;
+        parser->expected_length = midi_cin_length(parser->running_status >> 4);
+        parser->state = MIDI_PARSER_MESSAGE;
+    }
+    if (parser->state != MIDI_PARSER_MESSAGE)
+        return;
+    if (parser->message_length >= sizeof(parser->message))
+        return;
+    parser->message[parser->message_length++] = byte;
+    if (parser->message_length == parser->expected_length)
+    {
+        u8 status = parser->message[0];
+        u8 cin = status < 0xF0 ? status >> 4 : parser->expected_length == 2 ? 0x2 : 0x3;
+        midi_emit_message(port, urb, cin);
+        parser->state = MIDI_PARSER_IDLE;
+        parser->message_length = 0;
+        parser->expected_length = 0;
+    }
+}
+
+static void midi_process_realtime(struct midi_port *port, u8 byte, struct urb *urb)
+{
+    struct midi_parser *parser = &port->parser;
+    u8 saved_message[3];
+    unsigned int saved_length = parser->message_length;
+    memcpy(saved_message, parser->message, sizeof(saved_message));
+    parser->message[0] = byte;
+    parser->message_length = 1;
+    midi_emit_message(port, urb, 0xF);
+    memcpy(parser->message, saved_message, sizeof(saved_message));
+    parser->message_length = saved_length;
+}
+
+static void midi_emit_sysex(struct midi_port *port, struct urb *urb, u8 cin)
+{
+    struct midi_parser *parser = &port->parser;
+    unsigned char *buf;
+    buf = (unsigned char *)urb->transfer_buffer+urb->transfer_buffer_length;
+    buf[0] = (port->cable_number << 4) | cin;
+    buf[1] = parser->sysex_length > 0 ? parser->sysex[0] : 0;
+    buf[2] = parser->sysex_length > 1 ? parser->sysex[1] : 0;
+    buf[3] = parser->sysex_length > 2 ? parser->sysex[2] : 0;
+    urb->transfer_buffer_length += MIDI_USB_EVENT_SIZE;
+}
+
+static void midi_process_sysex_byte(struct midi_port *port, u8 byte, struct urb *urb)
+{
+    struct midi_parser *parser = &port->parser;
+    if (byte == 0xF7)
+    {
+        parser->sysex[parser->sysex_length++] = byte;
+        switch (parser->sysex_length)
+        {
+            case 1:
+                midi_emit_sysex(port, urb, 0x5);
+                break;
+            case 2:
+                midi_emit_sysex(port, urb, 0x6);
+                break;
+            case 3:
+                midi_emit_sysex(port, urb, 0x7);
+                break;
+        }
+        parser->state = MIDI_PARSER_IDLE;
+        parser->sysex_length = 0;
+        return;
+    }
+    if (byte & 0x80)
+    {
+        parser->state = MIDI_PARSER_IDLE;
+        parser->sysex_length = 0;
+        midi_process_system_status(port, byte, urb);
+        return;
+    }
+    parser->sysex[parser->sysex_length++] = byte;
+    if (parser->sysex_length == 3)
+    {
+        midi_emit_sysex(port, urb, 0x4);
+        parser->sysex_length = 0;
+    }
+}
+
+static void midi_transmit_byte(struct midi_port *port, u8 byte, struct urb *urb)
+{
+    struct midi_parser *parser = &port->parser;
+    if (byte >= 0xF8)
+    {
+        midi_process_realtime(port, byte, urb);
+        return;
+    }
+    if (parser->state == MIDI_PARSER_SYSEX)
+    {
+        midi_process_sysex_byte(port, byte, urb);
+        return;
+    }
+    if (byte & 0x80)
+    {
+        if (byte < 0xF0)
+            midi_process_channel_status(port, byte);
+        else
+            midi_process_system_status(port, byte, urb);
+        return;
+    }
+    midi_process_data_byte(port, byte, urb);
+}
+
+static void midi_output(struct midi_out_endpoint *ep, struct urb *urb, struct midi_port *port)
+{
+	while (urb->transfer_buffer_length+MIDI_USB_EVENT_SIZE <= ep->max_packet_size)
+    {
+        u8 byte;
+        if (snd_rawmidi_transmit(port->substream, &byte, 1) != 1)
+            break;
+        midi_transmit_byte(port, byte, urb);
+    }
+}
+
+static void midi_do_output(struct midi_out_endpoint *ep)
+{
+    struct midi_device *dev = ep->dev;
+	struct urb *urb;
+    guard(spinlock_irqsave)(&ep->lock);
+	if (dev->disconnected)
+		return;
+    if (!ep->running_mask)
+        return;
+	if (!ep->urb_active)
+    {
+        unsigned int count = hweight16(ep->running_mask);
+        unsigned int selected = get_random_u32() % count;
+        unsigned int i;
+        for (i = 0; i < MIDI_MAX_PORTS; ++i)
+        {
+            if (ep->running_mask & BIT(i))
+            {
+                if (selected == 0)
+                    break;
+                selected--;
+            }
+        }
+        struct midi_port *port = &ep->ports[i];
+        urb = ep->urb;
+        urb->transfer_buffer_length = 0;
+        midi_output(ep, urb, port);
+        if (urb->transfer_buffer_length == 0)
+            return;
+        if (usb_submit_urb(urb, GFP_ATOMIC) < 0)
+            return;
+        ep->urb_active = true;
+    }
+}
+
+static void midi_output_work(struct work_struct *work)
+{
+    struct midi_out_endpoint *ep = container_of(work, struct midi_out_endpoint, work);
+    midi_do_output(ep);
+}
+
 static void midi_output_trigger(struct snd_rawmidi_substream *substream, int up)
 {
+    struct midi_device *dev;
+    struct midi_port *port;
+    struct midi_out_endpoint *ep;
+    unsigned long flags;
+    dev = substream->rmidi->private_data;
+    if (READ_ONCE(dev->disconnected))
+        return;
+    if (substream->number >= dev->num_output_ports)
+        return;
+    port = dev->output_port_map[substream->number];
+    if (!port)
+        return;
+    ep = &dev->out_endpoints[port->endpoint_index];
+    spin_lock_irqsave(&ep->lock, flags);
+    if (up)
+        ep->running_mask |= (1u << port->cable_number);
+    else
+        ep->running_mask &= ~(1u << port->cable_number);
+    spin_unlock_irqrestore(&ep->lock, flags);
+    if (up)
+        queue_work(system_highpri_wq, &ep->work);
 }
 
 static const struct snd_rawmidi_ops midi_input_ops = {
@@ -470,6 +792,7 @@ static int midi_probe(struct usb_interface *interface, const struct usb_device_i
 				retval = -ENOMEM;
 				goto error;
 			}
+            usb_fill_bulk_urb(ep->urb, dev->udev, usb_sndbulkpipe(dev->udev, ep->endpoint_addr), ep->buffer, 0, midi_bulk_out_callback, ep);
 			ep->urb->transfer_flags |= URB_NO_TRANSFER_DMA_MAP;
 			ep->urb->transfer_dma = ep->dma;
 			num_ports = midi_parse_jacks(host_ep->extra, host_ep->extralen, dev, dev->num_out_endpoints-1, false, ep->ports, &ep->cable_mask);
@@ -481,6 +804,7 @@ static int midi_probe(struct usb_interface *interface, const struct usb_device_i
 			ep->num_ports = (unsigned int)num_ports;
 			dev->num_output_ports += ep->num_ports;
 			spin_lock_init(&ep->lock);
+            INIT_WORK(&ep->work, midi_output_work);
 		}
 	}
 	if (!dev->num_in_endpoints && !dev->num_out_endpoints)
@@ -597,6 +921,7 @@ static void midi_disconnect(struct usb_interface *interface)
         spin_lock_irqsave(&ep->lock, flags);
 		ep->running_mask = 0;
 		spin_unlock_irqrestore(&ep->lock, flags);
+        cancel_work_sync(&ep->work);
         usb_poison_urb(ep->urb);
         spin_lock_irqsave(&ep->lock, flags);
         ep->urb_active = false;

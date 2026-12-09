@@ -1,1 +1,3 @@
-sterownik alsa teraz obejmuje transfer Bulk in i korzysta z podstrumieni alsa do przesylania danych
+sterownik alsa skonczony? moze?
+obejmuje transfery w obie strony
+parsuje midi do usb-midi w przypadku transferu out (rozne dlugosci komunikatow, sysex, running status)
