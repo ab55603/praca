@@ -1,4 +1,3 @@
-rozdzielono pakiety usb-midi i midi (4 bajty i 3 bajty) read i write operuje na skroconych pakietach
-zapis nie jest juz ograniczony do jednego pakietu - userspace moze wyslac tyle ile wynosi pojemnosc endpointu
-zmieniono ongoing_write na atomic_t zeby poprawic synchronizacje dostepu
-poprawiono callback in_urb tak zeby konczyl sie przy anulowaniu i dopiero przy pozostalych bledach ponawial odbior danych
+szkic sterownika alsa rawmidi
+sterownik teraz obejmuje pelniejsze midi 1.0 - wiele endpointow i jackow midi
+poki co brak faktycznych operacji io
