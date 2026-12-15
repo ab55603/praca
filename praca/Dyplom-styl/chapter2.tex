@@ -13,3 +13,439 @@
 \chapter{Przedstawienie zagadnień związanych z obsługą urządzeń MIDI}
 \label{rozdzial2}
 
+MIDI (Musical Instrument Digital Interface) jest specyfikacją sprzętu i oprogramowania mającą za zadanie ujednolicić komunikację instrumentów i różnego rodzaju urządzeń, takich
+jak komputery, syntezatory czy kontrolery oświetlenia~\cite{midi10}. Szczególne znaczenie ma dla nagrywania i obróbki muzyki elektronicznej w programach DAW (Digital Audio Workstation).
+
+W niniejszym rozdziale przybliżone zostaną elementy standardu MIDI 1.0, specyfikacji USB i klasy urządzeń USB-MIDI 1.0 potrzebne do implementacji własnego sterownika USB-MIDI.
+
+\section{Standard MIDI 1.0}
+
+Klasyczny interfejs MIDI wykorzystuje pięciopinowe złącza DIN i pętlę prądową 5 mA, umożliwiając transmisję 31250 b/s~\cite{midi10}. Do nadawania i odbierania danych standardowo wykorzystywany jest układ UART.
+Współcześnie do podłączania urządzeń MIDI do komputerów wykorzystuje się między innymi interfejs USB, a w przypadku urządzeń wyposażonych w tradycyjne złącza DIN stosuje się
+również interfejsy USB-MIDI. Na rysunku \ref{fig:rys1} przedstawiono przykład dawniej wykorzystywanego interfejsu MIDI-GamePort, który umożliwiał podłączenie instrumentów MIDI
+do kart dźwiękowych wyposażonych w port GamePort oraz współcześnie wykorzystywanego USB-MIDI.
+\begin{figure}[!ht]
+		\centering
+		%\vspace{2mm}
+		\includegraphics[scale=0.1]{Pictures/midi-new-old.jpg}
+		\caption{Przykłady interfejsów umożliwiających podłączenie urządzeń MIDI do komputera: MIDI-GamePort oraz USB-MIDI (źródło: opracowanie własne)}
+		\label{fig:rys1}
+\end{figure}
+
+Komunikaty MIDI składają się z bajtów statusu i danych. Bajty statusu są z zakresu 80-FF w zapisie szesnastkowym (w dziesiętnym 128-255). Bajty danych są z zakresu 00-7F w zapisie
+szesnastkowym (w dziesiętnym 0-127). Podział ten, przez zastosowanie nienakładających się zakresów, pozwala na łatwe rozpoznanie fragmentu komunikatu w strumieniu bajtów MIDI.
+Dane przesyłane są przez szesnaście kanałów, które mogą reprezentować różne odbiorniki lub partie instrumentalne. Komunikaty MIDI dzielą się na dwa główne rodzaje: komunikaty
+kanałowe (Channel Message) i systemowe (System Message). Komunikaty kanałowe dzielą się na dźwiękowe (Voice) i trybu (Mode). Komunikaty te są przesyłane z zakodowanym numerem
+kanału w czterech najmniej znaczących bitach bajtu statusu jako 0-F szesnastkowo (0-15 dziesiętnie). Komunikaty Mode są jedynie przekazywane na kanale podstawowym (Basic Channel).
+Komunikaty systemowe dzielą się na zwykłe (Common), czasu rzeczywistego (Real-Time) oraz ekskluzywne (Exclusive). Nie posiadają zakodowanego numeru kanału. Komunikaty Real-Time
+są używane do synchronizacji i nie posiadają bajtów danych, mogą wystąpić w dowolnym fragmencie strumienia MIDI, również wewnątrz innych komunikatów. Komunikaty Exclusive
+(nazywane skrótowo SysEx) mogą zawierać dowolną liczbę bajtów danych. Koniec komunikatu jest oznaczany przez bajt F7 w notacji szesnastkowej nazywany End of Exclusive (EOX) lub
+przez dowolny inny bajt statusu poza Real-Time. W tabeli \ref{tab:1} zestawiono wszystkie bajty statusu standardu MIDI 1.0 wraz z odpowiadającymi im komunikatami i liczbą
+bajtów danych~\cite{midi10}.
+\begin{table}[!htbp]
+\centering
+\caption{Komunikaty MIDI 1.0}
+\begin{tabular}{p{.22\textwidth}|p{.43\textwidth}|p{.23\textwidth}}
+\toprule
+\textbf{Bajt statusu}& \textbf{Nazwa}  & \textbf{Liczba bajtów danych}\\
+\midrule
+\multicolumn{3}{c}{\textbf{Channel Voice Messages}} \\
+\midrule
+0x8n & Note Off & 2 \\
+0x9n & Note On & 2 \\
+0xAn & Polyphonic Key Pressure & 2 \\
+0xBn (kontroler 0--119) & Control Change & 2 \\
+0xCn & Program Change & 1 \\
+0xDn & Channel Pressure & 1 \\
+0xEn & Pitch Bend Change & 2 \\
+\midrule
+\multicolumn{3}{c}{\textbf{Channel Mode Messages}} \\
+\midrule
+0xBn (kontroler 120--127) & All Sound Off, Reset All Controllers, Local Control, All Notes Off, Omni Off/On, Mono On, Poly On & 2 \\
+\midrule
+\multicolumn{3}{c}{\textbf{System Common Messages}} \\
+\midrule
+0xF0 & System Exclusive & Zmienna \\
+0xF1 & MIDI Time Code Quarter Frame & 1 \\
+0xF2 & Song Position Pointer & 2 \\
+0xF3 & Song Select & 1 \\
+0xF4 & Niezdefiniowany & -- \\
+0xF5 & Niezdefiniowany & -- \\
+0xF6 & Tune Request & 0 \\
+0xF7 & End of Exclusive & 0 \\
+\midrule
+\multicolumn{3}{c}{\textbf{System Real-Time Messages}} \\
+\midrule
+0xF8 & Timing Clock & 0 \\
+0xF9 & Niezdefiniowany & -- \\
+0xFA & Start & 0 \\
+0xFB & Continue & 0 \\
+0xFC & Stop & 0 \\
+0xFD & Niezdefiniowany & -- \\
+0xFE & Active Sensing & 0 \\
+0xFF & System Reset & 0 \\
+\bottomrule
+\end{tabular}
+\label{tab:1} 
+\end{table}
+W przypadku komunikatów kanałowych można zastosować mechanizm running status, który polega na pomijaniu ponawiających się bajtów statusu. Wówczas kolejne komunikaty odnoszące
+się do tego samego statusu mogą zawierać jedynie bajty danych. Zazwyczaj jest to wykorzystywane przy długich strumieniach komunikatów Note On/Off, gdzie Note On z parametrem
+głośności dźwięku (velocity) wynoszącym 0 stosuje się zamiast Note Off. Running status stanowi mechanizm podstawowej kompresji strumienia danych MIDI. Running status przerywają
+komunikaty System Common i SysEx, a Real-Time nie zmieniają jego stanu~\cite{midi10}.
+
+\section{Podstawy USB potrzebne do obsługi urządzenia}
+
+Komunikacja za pośrednictwem USB wykorzystuje model host-urządzenie, co oznacza, że komputer za każdym razem musi odpytać urządzenie podłączone do magistrali o dostępne dane~\cite[rozdz.~5]{usb20}.
+Każde urządzenie musi implementować endpoint 0, obsługujący transfery kontrolne (Control Transfers) w obie strony. Służą one między innymi do obsługi poleceń sterujących, w tym
+do przeprowadzania procesu enumeracji urządzenia. Proces ten obejmuje między innymi odczytywanie deskryptorów, które dostarczają hostowi informacji o właściwościach urządzenia~\cite[rozdz.~9]{usb20}.
+Hierarchię deskryptorów zobrazowano na rysunku \ref{fig:rys2}.
+\begin{figure}[!ht]
+		\centering
+		%\vspace{2mm}
+		\includegraphics[scale=0.7]{Pictures/descriptor-hierarchy.png}
+		\caption{Podstawowa hierarchia deskryptorów USB (źródło: opracowanie własne)}
+		\label{fig:rys2}
+\end{figure}
+Urządzenie może udostępniać różne konfiguracje, które definiują zachowania interfejsów. Interfejsy mogą posiadać wiele endpointów, każdy z nich realizuje jeden z czterech typów transferu
+i ma jeden kierunek -- z urządzenia do hosta lub z hosta do urządzenia. Zazwyczaj urządzenia USB są proste w konstrukcji i udostępniają tylko jedną konfigurację
+interfejsów~\cite{usbhostapi}. Interfejs w przypadku USB oznacza logiczne urządzenie, które implementuje konkretną funkcjonalność z punktu widzenia użytkownika. Endpointy definiują
+punkty wymiany danych z interfejsem, które są opisane między innymi za pomocą ich adresu, kierunku (IN lub OUT) i typu transferu oraz maksymalnego rozmiaru pakietu, który może zostać
+obsłużony (wMaxPacketSize). Najstarszy bit adresu oznacza jego kierunek: w przypadku OUT jest wyzerowany, natomiast w przypadku IN jest ustawiony na 1. Cztery najmłodsze bity
+adresu oznaczają numery kolejnych endpointów dla danego kierunku transferu~\cite[rozdz.~9]{usb20}. Typy transferów USB przedstawiono w tabeli \ref{tab:2}.
+\begin{table}[!htbp]
+\centering
+\caption{Rodzaje transferów USB}
+\begin{tabular}{p{.17\textwidth}|p{.49\textwidth}|p{.23\textwidth}}
+\toprule
+\textbf{Typ transferu} & \textbf{Charakterystyka} & \textbf{Przykładowe zastosowanie}\\
+\midrule
+Control &
+Służy do konfiguracji urządzenia i przesyłania poleceń sterujących. Zapewnia kontrolę błędów i ponawianie transmisji. &
+Konfiguracja urządzeń USB. \\
+\midrule
+Bulk &
+Zapewnia niezawodną transmisję danych z kontrolą błędów i ponawianiem transmisji. Nie gwarantuje czasu dostarczenia danych ani przepustowości. &
+Pamięci masowe, USB-MIDI. \\
+\midrule
+Interrupt &
+Transfer okresowy z rezerwacją pasma i określonym interwałem obsługi. Zapewnia kontrolę błędów i ponawianie transmisji. &
+Klawiatury i myszy USB. \\
+\midrule
+Isochronous &
+Transfer okresowy z rezerwacją pasma, przeznaczony do transmisji wymagającej zachowania czasu dostarczania danych. Nie zapewnia ponawiania błędnych transmisji. &
+Transmisja dźwięku i obrazu. \\
+\bottomrule
+\end{tabular}
+\label{tab:2}
+\end{table}
+Urządzenia USB-MIDI korzystają z transferów Bulk, ponieważ gwarantują dostarczenie danych oraz nie wymagają rezerwacji pasma ani okresowości obsługi. Dla połączenia Full Speed
+endpoint Bulk obsługuje do 64 bajtów w jednym pakiecie, co mieści szesnaście pakietów USB-MIDI. W praktyce można się również spotkać z wykorzystaniem transferów Interrupt w
+urządzeniach USB-MIDI, jednak specyfikacja USB-MIDI 1.0 definiuje klasę urządzeń jedynie z transferami Bulk~\cite{usbmidi10}.
+
+Poza standardowymi deskryptorami USB istnieją również deskryptory klasowe (class-specific), które rozszerzają zawartość opisu o pola zadeklarowane dla danej klasy urządzeń. Opis tych właściwości dla klasy USB-MIDI
+zostanie przedstawiony w następnej sekcji.
+
+\section{Klasa urządzeń USB-MIDI 1.0}
+
+Urządzenia USB-MIDI należą do klasy urządzeń dźwiękowych USB (Audio Interface Class)~\cite{usbmidi10}. Każde urządzenie w tej klasie ma jeden interfejs AudioControl oraz może posiadać wiele interfejsów
+AudioStreaming i MIDIStreaming. Zestaw tych interfejsów, należących do jednej funkcji audio USB, nazywany jest Audio Interface Collection. Audio Control odpowiada za konfigurację
+funkcji audio, AudioStreaming za przesyłanie strumieni audio, MIDIStreaming za transport danych MIDI. Sterownik USB-MIDI 1.0 musi odpowiadać jedynie za obsługę interfejsu MIDIStreaming
+funkcji audio, ponieważ odpowiada on za całą funkcjonalność USB-MIDI. Pozostałe interfejsy mogą być powiązane z funkcją MIDI urządzenia: AudioStreaming może odpowiadać za przesyłanie
+strumienia audio, który powstał na podstawie danych MIDI, a AudioControl może manipulować jego parametrami, takimi jak głośność. Jednak za obsługę tych funkcji powinien być
+odpowiedzialny sterownik audio. Na rysunku \ref{fig:rys3} przedstawiono wynik polecenia \texttt{lsusb -t}, które wyświetla magistrale i urządzenia USB wraz ze sterownikami, które
+je obsługują. Do magistrali 002 portu 001 podłączone jest urządzenie (kontroler MIDI Alesis V25) z dwoma interfejsami klasy audio, które obsługuje sterownik snd-usb-audio. Pierwszy interfejs to AudioControl,
+natomiast drugi to MIDIStreaming (dokładna analiza deskryptorów zostanie przedstawiona w dalszej części niniejszej sekcji). W sekcji \ref{sec:usb-midi-linux} pokazano,
+że kod midi.c w jądrze Linux odpowiada jedynie za transport MIDI przez USB. Za obsługę AudioControl odpowiada więc inna część tego sterownika. Analogiczne wymaganie założono
+dla własnego rozwiązania, które dopasowuje się jedynie do interfejsu klasy 1, podklasy 3 (Audio MIDIStreaming).
+\begin{figure}[!ht]
+		\centering
+		%\vspace{2mm}
+		\includegraphics[scale=0.6]{Pictures/lsusbt.png}
+		\caption{Wynik polecenia lsusb -t (źródło: opracowanie własne)}
+		\label{fig:rys3}
+\end{figure}
+
+Topologia funkcji USB-MIDI składa się między innymi z konwertera strumienia MIDI na pakiety USB-MIDI (USB-MIDI Converter), osadzonych i zewnętrznych gniazd MIDI
+(Embedded i External MIDI Jacks) oraz struktur Element~\cite{usbmidi10}. USB-MIDI Converter jest główną częścią funkcji USB-MIDI i każde urządzenie tej klasy musi realizować tę funkcjonalność.
+Pozostałe elementy topologii nie są wymagane i nie muszą występować w każdym urządzeniu, a ich obecność zależy od realizowanej funkcjonalności. Embedded MIDI Jack
+jest logiczną reprezentacją punktu transferu danych MIDI między urządzeniem a hostem. Kierunek jest oznaczany z punktu widzenia urządzenia (IN i OUT) a nie hosta jak w przypadku
+transferów USB. Każdy endpoint USB może zawierać maksymalnie szesnaście Embedded MIDI Jacks. External MIDI Jack reprezentuje fizyczne połączenie MIDI z urządzeniem. Element
+jest strukturą rozszerzającą funkcjonalność USB-MIDI o dodatkowe przetwarzanie danych. Może interpretować dane MIDI i zamieniać je w dane audio lub na odwrót, a także wykonywać
+operacje na samych danych MIDI. Jednak w kontekście tworzenia własnego sterownika transportującego dane MIDI można tę funkcjonalność pominąć.
+
+Deskryptory urządzenia USB-MIDI omówiono na przykładzie urządzenia Alesis V25 po wykonaniu polecenia \texttt{lsusb -vd <VID:PID>} (Algorytm \ref{alg:kod1}), gdzie VID to numer identyfikujący
+producenta a PID produkt. Alesis V25 jest kontrolerem MIDI korzystającym z portu USB-B zamiast pięciopinowego DIN.
+\begin{lstlisting}[caption=Deskryptor kontrolera MIDI Alesis V25, label=alg:kod1]
+Bus 002 Device 003: ID 13b2:0086 Alesis V25
+Device Descriptor:
+  bLength                18
+  bDescriptorType         1
+  bcdUSB               2.00
+  bDeviceClass            0 
+  bDeviceSubClass         0 
+  bDeviceProtocol         0 
+  bMaxPacketSize0        64
+  idVendor           0x13b2 Alesis
+  idProduct          0x0086 
+  bcdDevice            1.00
+  iManufacturer           1 Alesis
+  iProduct                2 V25
+  iSerial                 3 V1.00
+  bNumConfigurations      1
+  Configuration Descriptor:
+    bLength                 9
+    bDescriptorType         2
+    wTotalLength       0x0085
+    bNumInterfaces          2
+    bConfigurationValue     1
+    iConfiguration          0 
+    bmAttributes         0x80
+      (Bus Powered)
+    MaxPower              100mA
+    Interface Descriptor:
+      bLength                 9
+      bDescriptorType         4
+      bInterfaceNumber        0
+      bAlternateSetting       0
+      bNumEndpoints           0
+      bInterfaceClass         1 Audio
+      bInterfaceSubClass      1 Control Device
+      bInterfaceProtocol      0 
+      iInterface              0 
+      AudioControl Interface Descriptor:
+        bLength                 9
+        bDescriptorType        36
+        bDescriptorSubtype      1 (HEADER)
+        bcdADC               1.00
+        wTotalLength       0x0009
+        bInCollection           1
+        baInterfaceNr(0)        1
+    Interface Descriptor:
+      bLength                 9
+      bDescriptorType         4
+      bInterfaceNumber        1
+      bAlternateSetting       0
+      bNumEndpoints           2
+      bInterfaceClass         1 Audio
+      bInterfaceSubClass      3 MIDI Streaming
+      bInterfaceProtocol      0 
+      iInterface              0 
+      MIDIStreaming Interface Descriptor:
+        bLength                 7
+        bDescriptorType        36
+        bDescriptorSubtype      1 (HEADER)
+        bcdADC               1.00
+        wTotalLength       0x005f
+      MIDIStreaming Interface Descriptor:
+        bLength                 6
+        bDescriptorType        36
+        bDescriptorSubtype      2 (MIDI_IN_JACK)
+        bJackType               1 Embedded
+        bJackID                 1
+        iJack                   5 V25 In
+      MIDIStreaming Interface Descriptor:
+        bLength                 6
+        bDescriptorType        36
+        bDescriptorSubtype      2 (MIDI_IN_JACK)
+        bJackType               2 External
+        bJackID                 2
+        iJack                   0 
+      MIDIStreaming Interface Descriptor:
+        bLength                 6
+        bDescriptorType        36
+        bDescriptorSubtype      2 (MIDI_IN_JACK)
+        bJackType               1 Embedded
+        bJackID                 5
+        iJack                   7 EDITOR In
+      MIDIStreaming Interface Descriptor:
+        bLength                 6
+        bDescriptorType        36
+        bDescriptorSubtype      2 (MIDI_IN_JACK)
+        bJackType               2 External
+        bJackID                 6
+        iJack                   0 
+      MIDIStreaming Interface Descriptor:
+        bLength                 9
+        bDescriptorType        36
+        bDescriptorSubtype      3 (MIDI_OUT_JACK)
+        bJackType               1 Embedded
+        bJackID                 3
+        bNrInputPins            1
+        baSourceID( 0)          2
+        BaSourcePin( 0)         1
+        iJack                   4 V25 Out
+      MIDIStreaming Interface Descriptor:
+        bLength                 9
+        bDescriptorType        36
+        bDescriptorSubtype      3 (MIDI_OUT_JACK)
+        bJackType               2 External
+        bJackID                 4
+        bNrInputPins            1
+        baSourceID( 0)          1
+        BaSourcePin( 0)         1
+        iJack                   0 
+      MIDIStreaming Interface Descriptor:
+        bLength                 9
+        bDescriptorType        36
+        bDescriptorSubtype      3 (MIDI_OUT_JACK)
+        bJackType               1 Embedded
+        bJackID                 7
+        bNrInputPins            1
+        baSourceID( 0)          6
+        BaSourcePin( 0)         1
+        iJack                   6 EDITOR Out
+      MIDIStreaming Interface Descriptor:
+        bLength                 9
+        bDescriptorType        36
+        bDescriptorSubtype      3 (MIDI_OUT_JACK)
+        bJackType               2 External
+        bJackID                 8
+        bNrInputPins            1
+        baSourceID( 0)          5
+        BaSourcePin( 0)         1
+        iJack                   0 
+      Endpoint Descriptor:
+        bLength                 9
+        bDescriptorType         5
+        bEndpointAddress     0x01  EP 1 OUT
+        bmAttributes            2
+          Transfer Type            Bulk
+          Synch Type               None
+          Usage Type               Data
+        wMaxPacketSize     0x0040  1x 64 bytes
+        bInterval               0
+        bRefresh                0
+        bSynchAddress           0
+        MIDIStreaming Endpoint Descriptor:
+          bLength                 6
+          bDescriptorType        37
+          bDescriptorSubtype      1 (GENERAL)
+          bNumEmbMIDIJack         2
+          baAssocJackID( 0)       1
+          baAssocJackID( 1)       5
+      Endpoint Descriptor:
+        bLength                 9
+        bDescriptorType         5
+        bEndpointAddress     0x81  EP 1 IN
+        bmAttributes            2
+          Transfer Type            Bulk
+          Synch Type               None
+          Usage Type               Data
+        wMaxPacketSize     0x0040  1x 64 bytes
+        bInterval               0
+        bRefresh                0
+        bSynchAddress           0
+        MIDIStreaming Endpoint Descriptor:
+          bLength                 6
+          bDescriptorType        37
+          bDescriptorSubtype      1 (GENERAL)
+          bNumEmbMIDIJack         2
+          baAssocJackID( 0)       3
+          baAssocJackID( 1)       7
+Device Status:     0x0002
+  (Bus Powered)
+  Remote Wakeup Enabled
+\end{lstlisting}
+Urządzenie posiada jedną konfigurację (bNumConfigurations = 1), której opis znajduje się w Configuration Descriptor. W konfiguracji znajdują się dwa interfejsy (bNumInterfaces = 2),
+które należą do klasy Audio (bInterfaceClass = 1 Audio). Pierwszy jest podklasy AudioControl (bInterfaceSubClass = 1 Control Device), a drugi podklasy MIDIStreaming
+(bInterfaceSubClass = 3 MIDI Streaming). Interfejs AudioControl nie ma endpointów, zawiera jedynie nagłówek wskazujący na powiązanie z interfejsem MIDIStreaming (bInCollection = 1,
+baInterfaceNr(0) = 1). Interfejs MIDIStreaming posiada dwa endpointy obsługujące transfer typu Bulk z pakietami o rozmiarze 64 bajtów: jeden z adresem 01 w zapisie szesnastkowym i kierunkiem OUT oraz
+drugi z adresem 81 w zapisie szesnastkowym i kierunkiem IN. Deskryptory klasowe interfejsu rozpoczynają się od nagłówka MIDIStreaming Header. Można z niego odczytać między innymi
+bDescriptorSubtype = 1, który identyfikuje nagłówek MIDIStreaming, bcdADC = 1.00 (w specyfikacji USB-MIDI pole bcdMSC), czyli wersję specyfikacji MIDIStreaming oraz
+wTotalLength = 005f w zapisie szesnastkowym, co oznacza, że łączna długość deskryptorów klasowych interfejsu wynosi 95 bajtów. Urządzenie posiada osiem MIDI Jacks opisanych w
+deskryptorach klasowych, cztery z nich są Embedded i cztery są External. Każdy IN Jack jest połączony z OUT Jack. Urządzenie udostępnia dwa porty, każdy z wejściem i wyjściem
+MIDI. Są one opisane nazwami V25 In i Out oraz EDITOR In i Out. Deskryptory MIDI Jack zawierają między innymi pola: bDescriptorSubtype wynoszące 2 dla IN Jack i 3 dla OUT Jack,
+bJackType wynoszące 1 dla Embedded i 2 dla External, bJackID oznaczający identyfikator Jacka, bNrInputPins oznaczający liczbę wejść (w tym przypadku
+każdy wynosi 1, ponieważ każdy IN Jack jest połączony z OUT Jack), baSourceID oznaczający identyfikator źródła, baSourcePin oznaczający numer wyjścia źródła. Pola bNrInputPins,
+baSourceID i baSourcePin są jedynie definiowane dla OUT Jack~\cite{usbmidi10}. Deskryptory klasowe endpointów opisują, jakie Embedded MIDI Jacki są do nich przypisane. W przypadku urządzenia
+Alesis V25 każdy endpoint ma przypisane po dwa Embedded MIDI Jacki (bNumEmbMIDIJack = 2): dla OUT są to gniazda o identyfikatorach (baAssocJackID) 1 i 5, dla IN 3 i 7. Indeks
+każdego wpisu baAssocJackID(indeks) oznacza numer kabla (Cable Number), który wskazuje do jakiego logicznego portu należy skierować dany pakiet.
+
+Pakiet USB-MIDI Event Packet składa się z czterech bajtów~\cite{usbmidi10}. Pierwszy bajt jest nagłówkiem USB-MIDI podzielonym na dwie części według czterech najbardziej i najmniej znaczących bitów.
+Następne trzy bajty pakietu zawierają jeden komunikat MIDI lub jego fragment (w przypadku SysEx) -- według tabeli \ref{tab:1}. W przypadku komunikatów zawierających mniej niż trzy bajty, muszą one zostać dopełnione
+zerami. Cztery najbardziej znaczące bity nagłówka oznaczają Cable Number czyli indeks Embedded MIDI Jacka dla danego endpointu (co opisano w poprzednim akapicie), za pośrednictwem
+którego przesyłane są dane. Cztery kolejne bity oznaczają Code Index Number (CIN), który informuje ile bajtów ma komunikat MIDI. Obie wartości są z przedziału 0-F w zapisie
+szesnastkowym (0-15 w zapisie dziesiętnym). W przypadku CIN wartości 0 i 1 są niewykorzystywane, specyfikacja USB-MIDI 1.0 opisuje je jako zarezerwowane na przyszłe rozszerzenia.
+W tabeli \ref{tab:3} zaprezentowano znaczenia poszczególnych wartości CIN.
+\begin{table}[!htbp]
+\centering
+\caption{Wartości Code Index Number (CIN) w USB-MIDI 1.0}
+\begin{tabular}{p{.12\textwidth}|p{.56\textwidth}|p{.20\textwidth}}
+\toprule
+\textbf{CIN} & \textbf{Znaczenie} & \textbf{Liczba bajtów MIDI}\\
+\midrule
+0x0 & Zarezerwowany & 1, 2, 3 \\
+0x1 & Zarezerwowany & 1, 2, 3 \\
+0x2 & System Common, komunikat dwubajtowy & 2 \\
+0x3 & System Common, komunikat trzybajtowy & 3 \\
+0x4 & Początek lub kontynuacja SysEx & 3 \\
+0x5 & Zakończenie SysEx lub jednobajtowy System Common & 1 \\
+0x6 & Zakończenie SysEx & 2 \\
+0x7 & Zakończenie SysEx & 3 \\
+0x8 & Note Off & 3 \\
+0x9 & Note On & 3 \\
+0xA & Polyphonic Key Pressure & 3 \\
+0xB & Control Change & 3 \\
+0xC & Program Change & 2 \\
+0xD & Channel Pressure & 2 \\
+0xE & Pitch Bend Change & 3 \\
+0xF & Pojedynczy bajt & 1 \\
+\bottomrule
+\end{tabular}
+\label{tab:3}
+\end{table}
+W tabeli \ref{tab:4} pokazano przykłady konwersji komunikatów MIDI na pakiety USB-MIDI.
+\begin{table}[!htbp]
+\centering
+\caption{Przykłady konwersji komunikatów MIDI na pakiety USB-MIDI}
+\begin{tabular}{p{.24\textwidth}|p{.30\textwidth}|p{.34\textwidth}}
+\toprule
+\textbf{Komunikat MIDI} & \textbf{Bajty MIDI} & \textbf{Pakiety USB-MIDI}\\
+\midrule
+Note On (kanał 1, nuta 60, velocity 100) &
+90 3C 64 &
+09 90 3C 64 \\
+\midrule
+Program Change (kanał 1, program 5) &
+C0 05 &
+0C C0 05 00 \\
+\midrule
+System Exclusive (SysEx) &
+F0 7E 7F 06 01 F7 &
+04 F0 7E 7F \newline
+07 06 01 F7 \\
+\bottomrule
+\end{tabular}
+\label{tab:4}
+\end{table}
+W pakietach USB-MIDI nie ma mechanizmu running status, więc każdy pakiet zawiera pełny komunikat z bajtem statusu. Komunikaty real time przesyłane są jako osobne pakiety z CIN
+0xF, co sprawia, że mogą się pojawić pomiędzy pakietami SysEx~\cite{usbmidi10}.
+
+\section{Przepływ komunikatu od aplikacji do urządzenia}
+
+Na rysunku \ref{fig:rys4} zaprezentowano przepływ komunikatów między aplikacją a urządzeniem MIDI w obie strony wraz z ramką oznaczającą zakres odpowiedzialności sterownika
+w wersji zintegrowanej z ALSA RawMIDI.
+\begin{figure}[!ht]
+		\centering
+		%\vspace{2mm}
+		\includegraphics[scale=0.5]{Pictures/diagram2-4ramka.png}
+		\caption{Przepływ komunikatów MIDI (źródło: opracowanie własne)}
+		\label{fig:rys4}
+\end{figure}
+Sterownik w przypadku otrzymania danych z urządzenia za pomocą transferu Bulk IN, musi przekonwertować pakiety USB-MIDI na komunikaty MIDI i następnie je przesłać do strumienia
+bajtów MIDI, który odczytuje aplikacja. W drugą stronę, sterownik musi odczytać dane MIDI ze strumienia bajtów, przekonwertować je na pakiety USB-MIDI, a następnie przesłać do
+urządzenia za pomocą transferu Bulk OUT. Konwersja pakietów na komunikaty jest mniej skomplikowana w implementacji, ponieważ pakiety USB-MIDI zawsze zawierają pełne komunikaty lub
+fragmenty SysEx, których długość należy odczytać z CIN i następnie uciąć do rozmiaru odpowiedniego komunikatu MIDI. Natomiast odwrotna konwersja musi objąć takie mechanizmy jak
+running status, którego USB-MIDI nie implementuje oraz różne długości komunikatów odczytywane z jednego strumienia danych.
+
+\section{Podsumowanie}
+
+W wyniku analizy przedstawionej w niniejszym rozdziale można przygotować wymagania, które powinien spełnić implementowany sterownik USB-MIDI 1.0. Na podstawie informacji zawartych
+w standardzie MIDI 1.0, zaobserwowano, że komunikaty MIDI mogą mieć różną długość, a także wykraczać poza typowy rozmiar trzech bajtów w przypadku SysEx. Komunikaty w strumieniu
+mogą również pomijać niektóre bajty statusu przez zastosowanie running status. Na podstawie specyfikacji USB-MIDI 1.0 ustalono, że sterownik powinien obsłużyć interfejs MIDIStreaming
+urządzenia i transportować dane za pomocą jego endpointów Bulk. Właściwości danego urządzenia powinien odczytać z deskryptorów ogólnych i klasowych: między innymi adres endpointu Bulk,
+maksymalny rozmiar pakietu, który może obsłużyć oraz jego kierunek, a z rozszerzeń związanych z MIDI numery kabli powiązanych z danym endpointem. Wykazano również zależności
+pomiędzy strumieniem MIDI, a pakietami USB-MIDI. Pakiety mają stałą długość czterech bajtów i nie obsługują mechanizmu running status. Sterownik powinien więc realizować konwersję
+strumienia do pakietów z uwzględnieniem mechanizmów MIDI: odtwarzanie running status, dzielenie SysEx, wypełnianie pustych fragmentów pakietów zerami. Natomiast w przypadku
+konwersji w drugą stronę powinien ucinać pierwszy bajt i zera wypełniające pakiet. Należy również uwzględnić możliwość odbierania i przesyłania wielu pakietów naraz do maksymalnego
+rozmiaru, który obsługuje endpoint.

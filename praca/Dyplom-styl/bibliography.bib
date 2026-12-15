@@ -1,58 +1,81 @@
-@book{book_key,
-	address = {Szczecin},
-	publisher = {Publisher},
-	author = {Smith, John and Bob Budowniczy and Nowak Jan},
-	title = {Book title},
-	year = {2012},
-	volume = {3},
-	series = {2},
-	edition = {1},
-	pages = {123--200},
-	month = {1}
+@manual{usb20,
+	title        = {Universal Serial Bus Specification, Revision 2.0},
+	organization = {USB Implementers Forum},
+	year         = {2000},
+	url          = {https://www.usb.org/document-library/usb-20-specification},
+	urldate      = {2026-12-12}
 }
 
-@book{lam1994,
-	title =		"\LaTeX: A Document Preparation System",
-	edition =	"Second",
-	author =	"Leslie Lamport",
-	publisher =	"Addison-Wesley Publishing Company",
-	year =		"1994",
-	isbn =		"0-201-52983-1",
+@manual{midi10,
+	title        = {MIDI 1.0 Detailed Specification},
+	organization = {MIDI Manufacturers Association},
+	note         = {Document Version 4.2.1},
+	year         = {1996},
+	url          = {https://midi.org/midi-1-0-core-specifications},
+	urldate      = {2026-12-12}
 }
 
-@article{article_key,
-	address = {City},
-	publisher = {Publisher},
-	author = {Smith, James},
-	title = {Article title},
-	year = {2013},
-	volume = {14},
-	number = {6},
-	pages = {1--8},
-	month = {3}
+@manual{usbmidi10,
+	title        = {Universal Serial Bus Device Class Definition for MIDI Devices, Release 1.0},
+	organization = {USB Implementers Forum},
+	year         = {1999},
+	url          = {https://www.usb.org/sites/default/files/midi10.pdf},
+	urldate      = {2026-12-12}
 }
 
-@inproceedings{LastName1996,
-	author =	"FirstName LastName and FirstName I. LastName and
-			 F.N. {LastName Jr.}",
-	title =		"Conference Paper {MUN} Title",
-	booktitle =	"Proceedings of the Conference of Sample Conferences",
-	month =		"Apr.",
-	year =		"1996",
-	pages =		"100--110",
-	doi =		"put a real doi here, if you want.",
+@book{ldd3,
+	author       = {Corbet, Jonathan and Rubini, Alessandro and Kroah-Hartman, Greg},
+	title        = {Linux Device Drivers},
+	edition      = {3},
+	publisher    = {O'Reilly Media},
+	address      = {Sebastopol},
+	year         = {2005},
+	isbn         = {0-596-00590-3},
+	url          = {https://lwn.net/Kernel/LDD3/},
+	urldate      = {2026-12-12}
 }
 
-@manual{Weis:1995,
-author = {Weiss, Michael},
-note = {\url{http://math.ucr.edu/home/baez/physics/Relativity/SR/penrose.html}},
-title = {Can you see the Lorenz-Fitzgerald contraction? Or: Penrose-Terell rotation},
-year = {1995}
+@online{kerneldocs,
+	author       = {{The kernel development community}},
+	title        = {The Linux Kernel documentation},
+	url          = {https://docs.kernel.org},
+	urldate      = {2026-12-12}
 }
 
-@online{knuthwebsite,
-    author    = "Donald Knuth",
-    title     = "Knuth: Computers and Typesetting",
-    url       = "http://www-cs-faculty.stanford.edu/~uno/abcde.html",
-    keywords  = "latex,knuth"
+@online{usbhostapi,
+	author       = {{The kernel development community}},
+	title        = {The Linux-USB Host Side API},
+	url          = {https://docs.kernel.org/driver-api/usb/usb.html#the-linux-usb-host-side-api},
+	urldate      = {2026-12-12}
+}
+
+@online{alsadriverapi,
+	author       = {{The kernel development community}},
+	title        = {The ALSA Driver API},
+	url          = {https://docs.kernel.org/sound/kernel-api/alsa-driver-api.html},
+	urldate      = {2026-12-12}
+}
+
+@misc{usbskeleton,
+	key          = {usbskeleton},
+	author       = {Kroah-Hartman, Greg},
+	title        = {usb-skeleton.c -- przykładowy sterownik USB},
+	url          = {https://github.com/torvalds/linux/blob/master/drivers/usb/usb-skeleton.c},
+	urldate      = {2026-12-12}
+}
+
+@misc{sndusbmidi,
+	key          = {sndusbmidi},
+	author       = {Ladisch, Clemens},
+	title        = {midi.c -- ALSA USB MIDI driver (sound/usb)},
+	url          = {https://github.com/torvalds/linux/blob/master/sound/usb/midi.c},
+	urldate      = {2026-12-12}
+}
+
+@misc{soundusb,
+	key          = {soundusb},
+	author       = {{The kernel development community}},
+	title        = {Katalog sound/usb w repozytorium jądra Linux},
+	url          = {https://github.com/torvalds/linux/tree/master/sound/usb},
+	urldate      = {2026-12-12}
 }
